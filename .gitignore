@@ -1,0 +1,54 @@
+# Git ignore file for CV ATS Optimizer
+
+# Environment secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Logs
+logs/
+*.log
+
+# Uploaded CVs & session/analysis data (personal data — not committed)
+data/uploads/*
+!data/uploads/.gitkeep
+data/session/*
+!data/session/.gitkeep
+data/jd/*
+!data/jd/.gitkeep
+data/company/*
+!data/company/.gitkeep
+
+# Generated outputs & reports (not committed)
+output/
+output/reports/
+output/optimized_cvs/
+
+# Schemas (ignored per user privacy preference)
+schemas/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

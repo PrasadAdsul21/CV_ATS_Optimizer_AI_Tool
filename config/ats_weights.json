@@ -1,0 +1,30 @@
+{
+  "version": "1.0",
+  "disclaimer": "These are internal estimates only and do not represent the scoring of any proprietary ATS system.",
+  "categories": {
+    "keyword_coverage": {
+      "weight": 0.30,
+      "description": "JD keyword hit rate in CV text"
+    },
+    "skills_match": {
+      "weight": 0.25,
+      "description": "Required + preferred skill coverage"
+    },
+    "role_title_alignment": {
+      "weight": 0.15,
+      "description": "Semantic match of JD title to held roles"
+    },
+    "experience_alignment": {
+      "weight": 0.15,
+      "description": "Years of experience vs. JD requirement"
+    },
+    "structural_completeness": {
+      "weight": 0.10,
+      "description": "Presence of summary, experience, education, skills sections"
+    },
+    "formatting_signals": {
+      "weight": 0.05,
+      "description": "ATS-hostile element penalty (tables, images, columns in PDF)"
+    }
+  }
+}
