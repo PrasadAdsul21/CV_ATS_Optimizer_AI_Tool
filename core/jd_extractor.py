@@ -14,9 +14,10 @@ from typing import Any, Optional
 from config.settings import Settings, get_settings
 from llm.hf_client import HFClient
 from llm.prompts.jd_analysis import SYSTEM_PROMPT, build_jd_analysis_prompt
-from utils.file_utils import write_json
+from utils.file_utils import write_json, write_text
 from utils.logger import get_logger
 from utils.text_cleaner import clean_text, extract_years_of_experience
+from utils.token_optimizer import text_to_compact_markdown
 from utils.validators import assert_valid, validate_non_empty_string
 
 logger = get_logger(__name__)
@@ -71,12 +72,14 @@ def _dedupe_preserve_order(items: list[str]) -> list[str]:
 
 def analyze_jd(
     jd_text: str,
+    company: Optional[Any] = None,
     llm_client: Optional[HFClient] = None,
     settings: Optional[Settings] = None,
     save: bool = True,
 ) -> tuple[JDProfile, Optional[Path]]:
     """
-    Extract structured requirements and ATS keywords from raw JD text.
+    Extract structured requirements and ATS keywords from raw JD text,
+    optionally enriched with a CompanyProfile.
 
     Returns:
         (JDProfile, saved_json_path_or_None)
@@ -85,7 +88,10 @@ def analyze_jd(
     cfg = settings or get_settings()
     client = llm_client or HFClient(settings=cfg)
 
-    prompt = build_jd_analysis_prompt(cleaned_jd)
+    # Convert pasted JD into compact Markdown before sending to LLM
+    jd_markdown = text_to_compact_markdown(cleaned_jd, title="Job Description", max_chars=5500)
+    company_data = company.to_dict() if hasattr(company, "to_dict") else company
+    prompt = build_jd_analysis_prompt(jd_markdown, company_data=company_data)
     data = client.chat_json(
         prompt=prompt,
         system_message=SYSTEM_PROMPT,
@@ -125,7 +131,9 @@ def analyze_jd(
         slug = re.sub(r"[^a-z0-9]+", "_", profile.job_title.lower()).strip("_") or "jd"
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         saved_path = cfg.jd_dir / f"{slug}_{ts}.json"
+        md_path = cfg.jd_dir / f"{slug}_{ts}.md"
+        write_text(md_path, jd_markdown)
         write_json(saved_path, profile.to_dict())
-        logger.info("Saved JD profile to %s", saved_path)
+        logger.info("Saved JD profile to %s (and Markdown to %s)", saved_path, md_path)
 
     return profile, saved_path

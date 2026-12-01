@@ -20,7 +20,7 @@ load_dotenv(dotenv_path=_ENV_PATH, override=False)
 
 @dataclass(frozen=True)
 class Settings:
-    # --- HuggingFace ---
+    # --- HuggingFace / Primary LLM ---
     hf_token: str
     hf_model_id: str
     hf_api_base: str
@@ -39,6 +39,12 @@ class Settings:
     data_dir: Path
     output_dir: Path
     project_root: Path
+
+    # --- Fallback LLMs ---
+    llm_fallback_models: tuple[str, ...] = ()
+    llm_fallback_base: str = ""
+    llm_fallback_token: str = ""
+    llm_fallback_model: str = ""
 
     # --- Derived paths ---
     uploads_dir: Path = field(init=False)
@@ -82,6 +88,8 @@ def _optional(key: str, default: str) -> str:
 def load_settings() -> Settings:
     """Load and validate all settings. Call once at startup."""
     root = _PROJECT_ROOT
+    raw_fallbacks = _optional("LLM_FALLBACK_MODELS", "openai/gpt-oss-20b,openai/gpt-oss-120b")
+    fallback_models = tuple(m.strip() for m in raw_fallbacks.split(",") if m.strip())
     return Settings(
         hf_token=_require("HF_TOKEN"),
         hf_model_id=_optional("HF_MODEL_ID", "Qwen/Qwen2.5-72B-Instruct"),
@@ -90,6 +98,10 @@ def load_settings() -> Settings:
         hf_temperature=float(_optional("HF_TEMPERATURE", "0.3")),
         hf_timeout_seconds=int(_optional("HF_TIMEOUT_SECONDS", "120")),
         hf_max_retries=int(_optional("HF_MAX_RETRIES", "3")),
+        llm_fallback_models=fallback_models,
+        llm_fallback_base=_optional("LLM_FALLBACK_BASE", ""),
+        llm_fallback_token=_optional("LLM_FALLBACK_TOKEN", ""),
+        llm_fallback_model=_optional("LLM_FALLBACK_MODEL", ""),
         embed_model_id=_optional("EMBED_MODEL_ID", "BAAI/bge-small-en-v1.5"),
         semantic_similarity_threshold=float(
             _optional("SEMANTIC_SIMILARITY_THRESHOLD", "0.78")

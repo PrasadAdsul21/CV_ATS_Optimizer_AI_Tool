@@ -1,8 +1,10 @@
 """
 llm/prompts/cv_analysis.py
-Prompt templates for structured CV extraction.
+Prompt templates for structured CV extraction (token-efficient text input).
 """
 from __future__ import annotations
+
+from utils.token_optimizer import compact_text_for_llm
 
 
 SYSTEM_PROMPT = (
@@ -14,24 +16,25 @@ SYSTEM_PROMPT = (
 
 
 def build_cv_analysis_prompt(cv_text: str) -> str:
-    """Build the prompt to structure raw CV text into CVData schema fields."""
-    return f"""Parse the CV text below into a JSON object matching this exact structure:
+    """Build a token-efficient prompt to structure raw CV text into CVData fields."""
+    compact_cv = compact_text_for_llm(cv_text, max_chars=7000)
+    return f"""Parse the CV text below into a JSON object matching this structure:
 
 {{
   "full_name": "string",
   "email": "string",
   "phone": "string",
   "linkedin": "string",
-  "summary": "string (candidate's summary/profile section, or empty string)",
+  "summary": "string",
   "experience": [
     {{
       "title": "string",
       "company": "string",
       "duration": "string",
-      "bullets": ["list of achievement/responsibility bullet points"]
+      "bullets": ["achievement/responsibility bullets"]
     }}
   ],
-  "skills": ["list of technical and professional skills explicitly listed or demonstrated"],
+  "skills": ["technical and professional skills explicitly listed or demonstrated"],
   "education": [
     {{
       "degree": "string",
@@ -39,17 +42,17 @@ def build_cv_analysis_prompt(cv_text: str) -> str:
       "year": "string"
     }}
   ],
-  "certifications": ["list of certifications"],
+  "certifications": ["certifications"],
   "projects": [
     {{
       "name": "string",
       "description": "string"
     }}
   ],
-  "achievements": ["list of notable awards, honors, or quantified achievements"]
+  "achievements": ["notable awards, honors, or quantified achievements"]
 }}
 
-CV Text:
-{cv_text[:10000]}
+### CV Text
+{compact_cv}
 
 Return ONLY the JSON object."""

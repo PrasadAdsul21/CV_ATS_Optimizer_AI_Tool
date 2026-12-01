@@ -131,46 +131,32 @@ class HFClient:
                 "(https://huggingface.co/settings/tokens)."
             )
 
-    def chat(
+    def _chat_single(
         self,
-        prompt: str,
-        system_message: str = "You are a helpful, accurate AI assistant.",
-        max_tokens: Optional[int] = None,
-        temperature: Optional[float] = None,
-        model_id: Optional[str] = None,
+        api_client: OpenAI,
+        target_model: str,
+        messages: list[dict[str, str]],
+        tokens: int,
+        temp: float,
     ) -> str:
-        """
-        Send a chat completion request with exponential-backoff retries.
-
-        Returns:
-            Stripped assistant message text.
-        """
-        self._validate_token_configured()
-
-        target_model = model_id or self.model_id
-        tokens = max_tokens if max_tokens is not None else self.settings.hf_max_tokens
-        temp = temperature if temperature is not None else self.settings.hf_temperature
+        """Execute a single chat completion with retries and OTPM max_tokens reduction."""
         max_retries = max(1, self.settings.hf_max_retries)
-
-        messages = [
-            {"role": "system", "content": system_message},
-            {"role": "user", "content": prompt},
-        ]
-
+        current_tokens = tokens
         last_exc: Optional[Exception] = None
 
         for attempt in range(max_retries):
             try:
                 logger.debug(
-                    "HF chat request model=%s attempt=%d/%d",
+                    "LLM chat request model=%s max_tokens=%d attempt=%d/%d",
                     target_model,
+                    current_tokens,
                     attempt + 1,
                     max_retries,
                 )
-                response = self._client.chat.completions.create(
+                response = api_client.chat.completions.create(
                     model=target_model,
                     messages=messages,
-                    max_tokens=tokens,
+                    max_tokens=current_tokens,
                     temperature=temp,
                 )
                 content = response.choices[0].message.content if response.choices else None
@@ -186,13 +172,23 @@ class HFClient:
 
             except RateLimitError as exc:
                 last_exc = exc
-                logger.warning("Rate limit hit (attempt %d/%d): %s", attempt + 1, max_retries, exc)
+                msg = str(exc)
+                logger.warning("Rate limit hit on %s (attempt %d/%d): %s", target_model, attempt + 1, max_retries, msg)
+                # Auto-reduce max_tokens if provider enforces an OTPM cap
+                if "reduce max_tokens" in msg.lower() or "otpm" in msg.lower():
+                    limit_match = re.search(r"Limit\s+(\d+)", msg, re.IGNORECASE)
+                    cap = int(limit_match.group(1)) - 150 if limit_match else 850
+                    reduced = max(400, min(current_tokens - 200, cap))
+                    if reduced < current_tokens:
+                        logger.info("Reducing max_tokens %d -> %d for %s", current_tokens, reduced, target_model)
+                        current_tokens = reduced
+                        continue
                 if attempt < max_retries - 1:
                     time.sleep(self.backoff_base * (2 ** attempt))
                 else:
                     raise LLMRateLimitError(
-                        "Hugging Face rate limit exceeded after retries. "
-                        "Check your HF credits or try again later."
+                        "LLM rate limit exceeded after retries. "
+                        "Check your provider credits/limits or try again later."
                     ) from exc
 
             except APITimeoutError as exc:
@@ -239,6 +235,66 @@ class HFClient:
                 raise LLMError(f"Hugging Face API error ({status}): {exc}") from exc
 
         raise LLMError(f"LLM request failed: {last_exc}")
+
+    def chat(
+        self,
+        prompt: str,
+        system_message: str = "You are a helpful, accurate AI assistant.",
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        model_id: Optional[str] = None,
+    ) -> str:
+        """
+        Send a chat completion request with exponential-backoff retries and
+        automatic fallback to configured open-weight models / secondary provider
+        if rate limits (429/402) are exceeded.
+
+        Returns:
+            Stripped assistant message text.
+        """
+        self._validate_token_configured()
+
+        target_model = model_id or self.model_id
+        tokens = max_tokens if max_tokens is not None else self.settings.hf_max_tokens
+        temp = temperature if temperature is not None else self.settings.hf_temperature
+
+        messages = [
+            {"role": "system", "content": system_message},
+            {"role": "user", "content": prompt},
+        ]
+
+        try:
+            return self._chat_single(self._client, target_model, messages, tokens, temp)
+        except LLMRateLimitError as primary_err:
+            # Try same-provider open-weight fallback models (only if model_id wasn't explicitly pinned)
+            if model_id is None:
+                for fb_model in self.settings.llm_fallback_models:
+                    if fb_model == target_model:
+                        continue
+                    logger.warning("Falling back from %s to %s due to rate limit", target_model, fb_model)
+                    try:
+                        return self._chat_single(self._client, fb_model, messages, tokens, temp)
+                    except LLMRateLimitError:
+                        continue
+
+            # Try optional secondary open-source provider (e.g. OpenRouter or Ollama)
+            has_fb_token = bool(self.settings.llm_fallback_token.strip()) or "localhost" in self.settings.llm_fallback_base
+            if self.settings.llm_fallback_base and self.settings.llm_fallback_model and has_fb_token:
+                logger.warning(
+                    "Falling back to secondary provider %s (%s)",
+                    self.settings.llm_fallback_base,
+                    self.settings.llm_fallback_model,
+                )
+                fb_client = OpenAI(
+                    base_url=self.settings.llm_fallback_base,
+                    api_key=self.settings.llm_fallback_token or "ollama",
+                    timeout=float(self.settings.hf_timeout_seconds),
+                )
+                return self._chat_single(
+                    fb_client, self.settings.llm_fallback_model, messages, tokens, temp
+                )
+
+            raise primary_err
 
     def chat_json(
         self,

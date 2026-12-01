@@ -37,6 +37,9 @@ def _make_httpx_response(status_code: int) -> httpx.Response:
 def valid_settings(monkeypatch):
     monkeypatch.setenv("HF_TOKEN", "hf_real_looking_test_token")
     monkeypatch.setenv("HF_MAX_RETRIES", "3")
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "")
+    monkeypatch.setenv("LLM_FALLBACK_BASE", "")
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "")
     return load_settings()
 
 
@@ -149,6 +152,41 @@ class TestHFClientChat:
         with patch("llm.hf_client.time.sleep"):
             with pytest.raises(LLMError, match="Could not connect"):
                 client.chat("hi")
+
+    def test_otpm_reduces_max_tokens_and_succeeds(self, valid_settings):
+        mock_api = MagicMock()
+        otpm_err = RateLimitError(
+            "OTPM: Limit 1000, Requested 1534. reduce max_tokens and try again.",
+            response=_make_httpx_response(429),
+            body=None,
+        )
+        mock_api.chat.completions.create.side_effect = [
+            otpm_err,
+            _make_completion("Reduced OK"),
+        ]
+
+        client = HFClient(settings=valid_settings, client=mock_api, backoff_base=0.0)
+        result = client.chat("hi", max_tokens=1500)
+        assert result == "Reduced OK"
+        second_call_tokens = mock_api.chat.completions.create.call_args_list[1].kwargs["max_tokens"]
+        assert second_call_tokens <= 850
+
+    def test_fallback_model_used_on_rate_limit(self, monkeypatch):
+        monkeypatch.setenv("HF_TOKEN", "hf_real_looking_test_token")
+        monkeypatch.setenv("HF_MAX_RETRIES", "1")
+        monkeypatch.setenv("LLM_FALLBACK_MODELS", "openai/gpt-oss-20b")
+        settings = load_settings()
+
+        mock_api = MagicMock()
+        rate_err = RateLimitError("429", response=_make_httpx_response(429), body=None)
+        mock_api.chat.completions.create.side_effect = [
+            rate_err,
+            _make_completion("Fallback OK"),
+        ]
+
+        client = HFClient(settings=settings, client=mock_api, backoff_base=0.0)
+        assert client.chat("hi") == "Fallback OK"
+        assert mock_api.chat.completions.create.call_args_list[1].kwargs["model"] == "openai/gpt-oss-20b"
 
 
 class TestHFClientChatJson:

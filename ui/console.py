@@ -278,30 +278,37 @@ def _handle_jd_analysis(session: SessionState, settings: Any) -> None:
         for idx, f in enumerate(existing, 1):
             console.print(f"  [cyan]{idx}.[/cyan] {f.name}")
 
-    mode = Prompt.ask(
-        "Input mode: [bold]paste[/bold] text or [bold]file[/bold] path",
-        choices=["paste", "file"],
+    mode_or_text = Prompt.ask(
+        "Press [bold]Enter[/bold] to paste JD, or type [bold]file[/bold] to load from a file",
         default="paste",
-    )
+    ).strip()
 
-    if mode == "file":
+    if mode_or_text.lower() == "file":
         path_str = Prompt.ask("Enter path to JD text file").strip()
         jd_text = read_text(Path(path_str))
-    else:
+    elif mode_or_text.lower() in ("paste", ""):
         jd_text = _read_multiline_input("Paste the Job Description")
+    else:
+        # User pasted the JD text directly at the first prompt
+        jd_text = mode_or_text
 
     if not jd_text.strip():
         console.print("[red]Job Description text cannot be empty.[/red]")
         return
 
+    company = _load_company(session)
+    if company:
+        console.print(f"[dim]Using loaded company context: {company.company_name} ({company.domain})[/dim]")
+
     with spinner("Extracting JD requirements & ATS keywords..."):
-        jd, saved_path = analyze_jd(jd_text, settings=settings)
+        jd, saved_path = analyze_jd(jd_text, company=company, settings=settings)
 
     session.jd_profile_path = str(saved_path)
 
     console.print(
         Panel(
             f"[bold]{jd.job_title}[/bold] ({jd.seniority_level})\n"
+            f"[dim]Company Context:[/dim] {company.company_name if company else 'None'}\n"
             f"[dim]Alt Titles:[/dim] {', '.join(jd.alt_titles) or 'None'}\n"
             f"[dim]Experience:[/dim] {jd.experience_years if jd.experience_years is not None else 'Not specified'} years\n\n"
             f"[cyan]Required Skills ({len(jd.required_skills)}):[/cyan] {', '.join(jd.required_skills) or 'None'}\n"
@@ -504,19 +511,67 @@ def _handle_optimize_cv(session: SessionState, settings: Any) -> None:
     cv = _load_cv(session)
     company = _load_company(session)
 
-    if session.has_gap:
-        gap = _load_gap(session)
-    else:
-        match = _load_match(session) if session.has_match else match_jd_to_cv(jd, cv)
-        orig_score = score_cv(jd, cv, match, settings=settings)
-        gap = analyze_gaps(jd, match, orig_score)
-        write_json(settings.session_dir / "ats_score.json", orig_score.to_dict())
-        write_json(settings.session_dir / "gap_report.json", gap.to_dict())
-        session.ats_score_path = str(settings.session_dir / "ats_score.json")
-        session.gap_report_path = str(settings.session_dir / "gap_report.json")
+    match = _load_match(session) if session.has_match else match_jd_to_cv(
+        jd, cv, threshold=settings.semantic_similarity_threshold
+    )
+    if not session.has_match:
+        mp = settings.session_dir / "match_result.json"
+        write_json(mp, match.to_dict())
+        session.match_result_path = str(mp)
 
-    with spinner("Optimizing CV content (strictly grounded in your evidence)..."):
-        optimized = optimize_cv(cv, jd, gap, company=company)
+    orig_score = _load_score(session.ats_score_path) if session.has_score else score_cv(
+        jd, cv, match, settings=settings
+    )
+    if not session.has_score:
+        sp = settings.session_dir / "ats_score.json"
+        write_json(sp, orig_score.to_dict())
+        session.ats_score_path = str(sp)
+
+    gap = _load_gap(session) if session.has_gap else analyze_gaps(jd, match, orig_score)
+    if not session.has_gap:
+        gp = settings.session_dir / "gap_report.json"
+        write_json(gp, gap.to_dict())
+        session.gap_report_path = str(gp)
+
+    # Interactive confirmation for missing JD skills / keywords
+    missing_pool = list(
+        dict.fromkeys(
+            match.missing_required_skills
+            + match.missing_preferred_skills
+            + match.missing_keywords
+        )
+    )
+    confirmed_additions: list[str] = []
+    if missing_pool:
+        console.print("\n[yellow bold]Missing JD Skills / Keywords Detected:[/yellow bold]")
+        for idx, item in enumerate(missing_pool, 1):
+            console.print(f"  [cyan]{idx}.[/cyan] {item}")
+        console.print(
+            "\n[dim]Select items you have experience with to include in your Skills/Summary.[/dim]"
+        )
+        selection = Prompt.ask(
+            "Enter numbers (e.g. [bold]1,3[/bold]), [bold]all[/bold], or press Enter for [bold]none[/bold] (reframe only)",
+            default="none",
+        ).strip()
+
+        if selection.lower() == "all":
+            confirmed_additions = missing_pool
+        elif selection.lower() not in ("", "none"):
+            for token in selection.split(","):
+                token = token.strip()
+                if token.isdigit():
+                    i = int(token) - 1
+                    if 0 <= i < len(missing_pool):
+                        confirmed_additions.append(missing_pool[i])
+
+    with spinner("Optimizing CV content for Company + JD alignment..."):
+        optimized = optimize_cv(
+            cv,
+            jd,
+            gap,
+            company=company,
+            confirmed_additions=confirmed_additions,
+        )
         opt_profile = optimized.to_cv_profile()
         opt_match = match_jd_to_cv(jd, opt_profile, threshold=settings.semantic_similarity_threshold)
         opt_score = score_cv(jd, opt_profile, opt_match, settings=settings)
@@ -528,10 +583,14 @@ def _handle_optimize_cv(session: SessionState, settings: Any) -> None:
     session.optimized_cv_path = str(opt_path)
     session.optimized_score_path = str(opt_score_path)
 
+    delta = opt_score.overall_score - orig_score.overall_score
+    sign = "+" if delta >= 0 else ""
+
     console.print(
         Panel(
             f"[bold green]Optimization Complete![/bold green]\n"
-            f"Estimated Optimized Score: [bold]{opt_score.overall_score:.1f} / 100[/bold]\n\n"
+            f"Estimated Score: [dim]{orig_score.overall_score:.1f}[/dim] → "
+            f"[bold]{opt_score.overall_score:.1f} / 100[/bold] ([green]{sign}{delta:.1f}[/green])\n\n"
             f"[cyan]Optimized Summary:[/cyan]\n{optimized.summary}\n\n"
             f"[cyan]Optimization Notes:[/cyan]\n"
             + "\n".join(f"  • {n}" for n in optimized.optimization_notes),

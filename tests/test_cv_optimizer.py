@@ -66,3 +66,34 @@ def test_optimize_cv_preserves_facts_and_improves_profile():
     opt_profile = opt.to_cv_profile()
     assert opt_profile.llm_structured is True
     assert "REST" in opt_profile.raw_text
+
+
+def test_optimize_cv_includes_confirmed_additions():
+    cv = CVProfile(
+        source_file="cv.pdf",
+        raw_text="Python developer.",
+        full_name="Jane Doe",
+        skills=["Python"],
+    )
+    jd = JDProfile(
+        job_title="Senior Python Engineer",
+        required_skills=["Python", "Docker", "Kubernetes"],
+        keywords=["Python", "Docker", "Kubernetes"],
+    )
+    gap = GapReport(critical_gaps=[{"skill": "Docker"}, {"skill": "Kubernetes"}])
+
+    mock_llm = MagicMock()
+    mock_llm.chat_json.return_value = {
+        "summary": "Senior Python Engineer skilled in Python, Docker, and Kubernetes.",
+        "experience": [],
+        "skills": ["Python", "Docker"],  # intentionally omit Kubernetes to verify deterministic merge
+        "projects": [],
+        "optimization_notes": ["Aligned summary to Senior Python Engineer."],
+    }
+
+    opt = optimize_cv(
+        cv, jd, gap, confirmed_additions=["Docker", "Kubernetes"], llm_client=mock_llm
+    )
+    assert "Docker" in opt.skills
+    assert "Kubernetes" in opt.skills
+    assert any("Kubernetes" in n for n in opt.optimization_notes)

@@ -51,3 +51,28 @@ def test_analyze_jd_extracts_and_saves(tmp_path, monkeypatch, sample_jd_text):
 def test_analyze_jd_empty_raises():
     with pytest.raises(ValueError, match="jd_text"):
         analyze_jd("   ")
+
+
+def test_analyze_jd_passes_company_context(tmp_path, monkeypatch, sample_jd_text):
+    from core.company_researcher import CompanyProfile
+
+    monkeypatch.setenv("HF_TOKEN", "hf_test_token")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    settings = load_settings()
+
+    mock_llm = MagicMock()
+    mock_llm.chat_json.return_value = {
+        "job_title": "Senior Python Engineer",
+        "required_skills": ["Python"],
+        "keywords": ["Python"],
+    }
+    company = CompanyProfile(
+        company_name="FinScale",
+        domain="FinTech",
+        tech_environment=["Python", "Kubernetes"],
+    )
+
+    analyze_jd(sample_jd_text, company=company, llm_client=mock_llm, settings=settings, save=False)
+    prompt_sent = mock_llm.chat_json.call_args.kwargs["prompt"]
+    assert "FinScale" in prompt_sent
+    assert "FinTech" in prompt_sent

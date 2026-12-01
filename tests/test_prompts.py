@@ -42,6 +42,6 @@ def test_cv_optimization_prompt_enforces_grounding():
         gap_data={"critical_gaps": [{"skill": "SQL"}]},
         company_data={"company_name": "Acme"},
     )
-    assert "Do NOT fabricate" in prompt
+    assert "do not fabricate" in prompt.lower()
     assert "Backend Engineer" in prompt
     assert "Acme" in prompt

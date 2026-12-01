@@ -115,12 +115,15 @@ def optimize_cv(
     jd: JDProfile,
     gap: GapReport,
     company: Optional[CompanyProfile] = None,
+    confirmed_additions: Optional[list[str]] = None,
     llm_client: Optional[HFClient] = None,
 ) -> OptimizedCV:
     """
-    Generate an ATS-optimized CV grounded in the candidate's existing evidence.
+    Generate an ATS-optimized CV grounded in the candidate's existing evidence
+    plus any skills/keywords explicitly confirmed by the user.
     """
     client = llm_client or HFClient()
+    additions = [s.strip() for s in (confirmed_additions or []) if s and s.strip()]
 
     cv_payload = {
         "full_name": cv.full_name,
@@ -146,6 +149,7 @@ def optimize_cv(
         jd_data=jd_payload,
         gap_data=gap.to_dict(),
         company_data=company.to_dict() if company else None,
+        confirmed_additions=additions,
     )
 
     data = client.chat_json(
@@ -153,9 +157,20 @@ def optimize_cv(
         system_message=SYSTEM_PROMPT,
     )
 
-    opt_skills = list(dict.fromkeys(
-        [str(s).strip() for s in (data.get("skills") or cv.skills) if str(s).strip()]
-    ))
+    # Dedupe skills case-insensitively while guaranteeing user-confirmed additions appear
+    opt_skills: list[str] = []
+    seen_skills: set[str] = set()
+    for s in list(data.get("skills") or cv.skills) + additions:
+        cleaned = str(s).strip()
+        if cleaned and cleaned.lower() not in seen_skills:
+            seen_skills.add(cleaned.lower())
+            opt_skills.append(cleaned)
+
+    notes = [
+        str(n).strip() for n in (data.get("optimization_notes") or []) if str(n).strip()
+    ]
+    if additions:
+        notes.append(f"Included user-confirmed keywords/skills: {', '.join(additions)}")
 
     optimized = OptimizedCV(
         source_file=cv.source_file,
@@ -170,9 +185,7 @@ def optimize_cv(
         certifications=cv.certifications,
         projects=list(data.get("projects") or cv.projects),
         achievements=cv.achievements,
-        optimization_notes=[
-            str(n).strip() for n in (data.get("optimization_notes") or []) if str(n).strip()
-        ],
+        optimization_notes=notes,
     )
 
     logger.info("CV optimization complete: %d notes", len(optimized.optimization_notes))

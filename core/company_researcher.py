@@ -20,9 +20,10 @@ from llm.prompts.company_research import (
     SYSTEM_PROMPT,
     build_company_research_prompt,
 )
-from utils.file_utils import write_json
+from utils.file_utils import write_json, write_text
 from utils.logger import get_logger
 from utils.text_cleaner import clean_text
+from utils.token_optimizer import text_to_compact_markdown
 from utils.validators import assert_valid, validate_non_empty_string
 
 logger = get_logger(__name__)
@@ -161,6 +162,14 @@ def analyze_company(
     if save:
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         saved_path = cfg.company_dir / f"{_slugify(name)}_{ts}.json"
+        md_path = cfg.company_dir / f"{_slugify(name)}_{ts}.md"
+        if website_text or additional_context:
+            md_content = text_to_compact_markdown(
+                f"{website_text}\n{additional_context}".strip(),
+                title=name,
+                max_chars=5000,
+            )
+            write_text(md_path, md_content)
         write_json(saved_path, profile.to_dict())
         logger.info("Saved company profile to %s", saved_path)
 

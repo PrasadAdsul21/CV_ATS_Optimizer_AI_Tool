@@ -1,18 +1,22 @@
 """
 llm/prompts/cv_optimization.py
-Prompt templates for grounded, ATS-friendly CV rewriting.
+Prompt templates for grounded, ATS-friendly CV rewriting using compact Markdown
+inputs to minimize token consumption.
 """
 from __future__ import annotations
 
-import json
-from typing import Any
+from typing import Any, Optional
+
+from utils.token_optimizer import dict_to_compact_markdown
 
 
 SYSTEM_PROMPT = (
     "You are an expert executive resume writer and ATS optimization specialist. "
-    "STRICT GROUNDING RULE: You must ONLY reframe, clarify, and highlight skills, "
-    "experience, projects, and achievements that are ALREADY present in the candidate's CV. "
-    "NEVER invent employers, job titles, dates, metrics, certifications, or unsubstantiated skills. "
+    "GROUNDING RULE: Keep all employers, employment dates, degrees, and certifications factual. "
+    "Aggressively reframe existing responsibilities, achievements, and adjacent experience "
+    "to match the target company's domain and the Job Description's exact terminology. "
+    "If the user explicitly confirmed additional skills/keywords to include, incorporate them cleanly "
+    "into the summary and skills section. Never invent fake employers or dates. "
     "Respond ONLY with valid JSON."
 )
 
@@ -21,52 +25,60 @@ def build_cv_optimization_prompt(
     cv_data: dict[str, Any],
     jd_data: dict[str, Any],
     gap_data: dict[str, Any],
-    company_data: dict[str, Any] | None = None,
+    company_data: Optional[dict[str, Any]] = None,
+    confirmed_additions: Optional[list[str]] = None,
 ) -> str:
-    """Build the prompt to generate an ATS-optimized CV grounded in candidate evidence."""
-    company_section = (
-        json.dumps(company_data, indent=2)[:2000]
+    """Build a token-efficient Markdown prompt to generate an ATS-optimized CV."""
+    cv_md = dict_to_compact_markdown(cv_data, title="Original CV", max_chars=3800)
+    jd_md = dict_to_compact_markdown(jd_data, title="Target Job Description", max_chars=1800)
+    gap_md = dict_to_compact_markdown(gap_data, title="Gap Analysis", max_chars=1200)
+    company_md = (
+        dict_to_compact_markdown(company_data, title="Company Context", max_chars=1000)
         if company_data
-        else "Not provided"
+        else "### Company Context\nNot provided"
+    )
+    additions_section = (
+        ", ".join(confirmed_additions)
+        if confirmed_additions
+        else "None (reframe existing CV evidence only)"
     )
 
-    return f"""Optimize the candidate's CV for the target Job Description while strictly preserving truthfulness.
+    return f"""Optimize the candidate's CV for the target Job Description and Company Context to maximize ATS compatibility.
 
 Rules:
-1. Tailor the professional summary using relevant JD keywords and company context where supported by candidate history.
-2. Strengthen experience bullets using strong action verbs and relevant JD terminology ONLY where the candidate's actual work supports it.
-3. Organize the skills section so matched JD skills appear clearly with standard industry naming.
-4. Do NOT fabricate any skills, tools, metrics, roles, or accomplishments not evidenced in the Original CV.
+1. Open the Professional Summary with target role alignment ('{jd_data.get("job_title", "")}') and weave in company domain/tech keywords naturally.
+2. Reframe experience bullets using strong action verbs and exact JD keywords wherever existing work or semantic/adjacent experience supports it.
+3. Organize the skills list so all matched JD skills AND any User-Confirmed Additions appear using exact JD naming.
+4. Keep all original companies, dates, education, and certifications truthful — do NOT fabricate employers or dates.
 
-Original CV (JSON):
-{json.dumps(cv_data, indent=2)[:5000]}
+{cv_md}
 
-Target Job Description (JSON):
-{json.dumps(jd_data, indent=2)[:3000]}
+{jd_md}
 
-Gap Analysis (JSON):
-{json.dumps(gap_data, indent=2)[:2000]}
+{gap_md}
 
-Company Context:
-{company_section}
+{company_md}
+
+### User-Confirmed Additional Skills/Keywords
+{additions_section}
 
 Return ONLY a JSON object with this structure:
 {{
-  "summary": "string (optimized professional summary)",
+  "summary": "string (optimized, keyword-rich professional summary aligned to target role & company)",
   "experience": [
     {{
-      "title": "string (keep original role title unless minor standardizing)",
+      "title": "string (original role title, or closely aligned standard equivalent)",
       "company": "string (exact original company)",
       "duration": "string (exact original duration)",
-      "bullets": ["optimized bullet points grounded in original bullets"]
+      "bullets": ["reframed, ATS-aligned bullet points"]
     }}
   ],
-  "skills": ["prioritized, ATS-friendly list of candidate's verified skills"],
+  "skills": ["prioritized, ATS-friendly list of verified + user-confirmed skills"],
   "projects": [
     {{
       "name": "string",
-      "description": "string (optimized description grounded in original project)"
+      "description": "string (optimized description using JD/company terminology)"
     }}
   ],
-  "optimization_notes": ["list of specific improvements made and why"]
+  "optimization_notes": ["concise improvements made"]
 }}"""
